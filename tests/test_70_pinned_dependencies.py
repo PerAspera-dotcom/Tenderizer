@@ -79,22 +79,38 @@ def _railway_ts():
 
 
 def test_railway_ts_keeps_the_dockerfile_builder_and_the_healthcheck():
-    """CR-019. The service's stored builder was RAILPACK; only railway.toml
-    (unread after 2026-12-01) kept builds on the Dockerfile. This guards the
-    authoring FILE only: Railway applies it with `railway config apply`, never
-    on deploy, so live drift is checked with
+    """CR-019. The service's stored builder was RAILPACK; railway.toml (now
+    deleted) kept builds on the Dockerfile until railway.ts was applied. This
+    guards the authoring FILE only: Railway applies it with
+    `railway config apply`, never on deploy, so live drift is checked with
     `railway config plan --detailed-exit-code` (DEPLOYMENT.md), not here."""
     ts = _railway_ts()
     assert re.search(r'builder:\s*"DOCKERFILE"', ts)
     assert re.search(r'dockerfilePath:\s*"Dockerfile"', ts)
     assert re.search(r'healthcheck:\s*"/api/health-check"', ts)
     assert re.search(r'healthcheckTimeout:\s*300\b', ts)
-    assert re.search(r'restartPolicyType:\s*"ON_FAILURE"', ts)
-    assert re.search(r'restartPolicyMaxRetries:\s*10\b', ts)
     # A start command would override the Dockerfile CMD (migrate, then serve).
     assert not re.search(r'^\s*(start|startCommand)\s*:', ts, re.M)
     api = (ROOT / "src" / "api.py").read_text(encoding="utf-8")
     assert '@app.get("/api/health-check")' in api, "the healthcheck path must exist"
+
+
+def test_railway_ts_does_not_declare_the_restart_policy():
+    """The live policy (ON_FAILURE, 10 retries) is Railway's default, and
+    Railway doesn't store a value equal to its default. Declared, it never
+    converges: the drift check reports exit 2 forever and teaches everyone to
+    ignore it (CR-019, 2026-11-29). The policy is verified after each deploy
+    from the deployment record instead (DEPLOYMENT.md)."""
+    ts = _railway_ts()
+    assert not re.search(r'^\s*[^/\s].*\brestartPolicy(Type|MaxRetries)\s*:', ts, re.M)
+    assert not re.search(r'^\s*deploy\s*:', ts, re.M)
+
+
+def test_no_railway_toml():
+    """Railway stops reading config-as-code files on 2026-12-01, and its
+    healthcheck keys were never applied. Settings live in railway.ts."""
+    assert not (ROOT / "railway.toml").exists()
+    assert not (ROOT / "railway.json").exists()
 
 
 def test_railway_ts_keeps_backend_volume_mounted():

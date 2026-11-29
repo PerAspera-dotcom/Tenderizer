@@ -4,7 +4,8 @@
 // Railway does NOT read this file during deploys. `railway config apply`
 // writes these settings onto the service, where they persist. A change made
 // in the dashboard is therefore drift from this file; detect it with
-// `railway config plan --detailed-exit-code` (exit 2 = live differs).
+// `railway config plan --detailed-exit-code`: 0 = matches (the only pass),
+// 2 = drift, anything else = the check didn't run (DEPLOYMENT.md).
 import { defineRailway, github, project, service, volume } from "railway/iac";
 
 // This repository manages only its own resources in the environment (the
@@ -27,10 +28,10 @@ export default defineRailway(() => {
 
   const backend = service("backend", {
     source: github("PerAspera-dotcom/Tenderizer", { branch: "master", checkSuites: false }),
-    // Explicit on purpose: the service's stored builder was RAILPACK (Python
-    // 3.13, no requirements.lock, Procfile start without migrations, no
-    // pg_dump). Only railway.toml / Dockerfile auto-detection kept builds on
-    // the Dockerfile. No `start`: the Dockerfile CMD migrates, then serves.
+    // Explicit on purpose: before CR-019 the service's stored builder was
+    // RAILPACK (Python 3.13, no requirements.lock, no pg_dump, no migrations).
+    // Applied 2026-11-29, the environment config now holds DOCKERFILE.
+    // No `start`: the Dockerfile CMD migrates, then serves.
     build: { buildEnvironment: "V3", builder: "DOCKERFILE", dockerfilePath: "Dockerfile" },
     // Railway switches traffic only once this answers 200. The endpoint
     // doesn't touch the database, so it measures "imported and serving" —
@@ -38,8 +39,12 @@ export default defineRailway(() => {
     healthcheck: "/api/health-check",
     healthcheckTimeout: 300,
     preDeploy: "alembic upgrade head",
-    // Unchanged live values, declared because `railway config migrate` omits them.
-    deploy: { restartPolicyType: "ON_FAILURE", restartPolicyMaxRetries: 10 },
+    // NO restart policy here, on purpose. The live policy is ON_FAILURE with
+    // 10 retries, which is Railway's default, and Railway doesn't store a
+    // value equal to its default: declared, it never converges and the plan
+    // reports drift (exit 2) forever (applied 2026-11-29, CR-019 §4.2a).
+    // Insurance against Railway changing that default: the post-deploy
+    // read-back checks the deployment record shows ON_FAILURE/10.
     replicas: { sfo: 1 },
     volumeMounts: { "/app/data": data },
   });

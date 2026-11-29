@@ -53,12 +53,17 @@ before-deploy steps first.
 **Deploy the backend**
 - Push to `master` (or `railway redeploy --service backend --from-source --yes`
   to redeploy the current `master` tip).
-- **Healthcheck gate: NOT active yet.** `railway.toml` lists
-  `healthcheckPath`, but Railway has never applied it: the service shows
-  `null` and no deploy has waited on it (see the incident report). It becomes
-  active when `.railway/railway.ts` is applied (CR-019). Until a deploy log
-  shows Railway waiting on `/api/health-check`, a crashing build still takes
-  traffic: watch the deploy and be ready to roll back.
+- **Healthcheck gate: active since 2026-11-29** (applied from
+  `.railway/railway.ts`, CR-019). Deployment `24ada6d5` logged
+  `Starting Healthcheck / Path: /api/health-check / Retry window: 5m0s` at
+  11:40:52 UTC and `[1/1] Healthcheck succeeded!` at 11:40:59, before
+  traffic switched. A build that crashes at import now fails its deploy and
+  the old deployment keeps serving.
+- **What the gate can't see.** It's a liveness probe: the endpoint answers
+  without touching the database. A build that serves but is the *wrong*
+  build passes it: for example a Railpack build (Python 3.13, no lock file,
+  no `pg_dump`, no `alembic upgrade head`). The post-deploy checks below
+  still matter.
 
 **Railway service settings live in `.railway/railway.ts` (CR-019)**
 - Railway does **not** read that file on deploy. `railway config apply` writes
@@ -66,8 +71,14 @@ before-deploy steps first.
   `deployEffect: deploy`), so it needs the same go-ahead and checklist.
 - Never change backend settings in the dashboard. Change the file, then plan,
   then apply.
-- **Before every deploy:** `railway config plan --detailed-exit-code`. Exit 0
-  means the service matches the file; exit 2 means drift, so stop and find out why.
+- **Before every deploy:** `railway config plan --detailed-exit-code`, which
+  has three outcomes:
+  - **0**: the service matches the file. This is the only pass.
+  - **2**: the service differs from the file. That's drift, so stop and find out why.
+  - **anything else**: the check didn't run (expired token, so run
+    `railway whoami`; network; SDK error). **Not a pass.** Fix it and re-run.
+
+  Assert 0 specifically, never "not 2".
 - **Read the plan body, not the headline.** On 2026-11-24 the headline said
   `0 to destroy` while the body said `! 1 destructive change(s)` (detaching
   the 5 GB volume). Any `destructive` line is a stop.
@@ -76,12 +87,32 @@ before-deploy steps first.
 - `backend-volume` is declared in the file. Removing the declaration would
   **delete** the volume (permanent after 48 h; its Railway backups go with it).
   Removing only its mount would detach it.
+- **Don't declare a setting at Railway's default value.** Railway doesn't
+  store it, so the plan reports drift forever. That's why the restart policy
+  (`ON_FAILURE`, 10 retries, the default) isn't in the file; it's checked
+  after each deploy instead (below).
+- `railway.toml` was deleted on 2026-11-29. Don't re-add it or a
+  `railway.json`: Railway stops reading them on 2026-12-01, and
+  `tests/test_70` fails if one exists.
 
 **After deploying: success is not the Railway status**
 - `/api/health-check` → 200 on the public URL.
 - The routes the change added are in `/openapi.json`.
 - `railway logs --service backend` shows no traceback.
+- The deploy log shows the healthcheck lines (`Starting Healthcheck`,
+  `Healthcheck succeeded!`).
+- The deployment record (`deployment(id){ meta }` via GraphQL, the
+  `serviceManifest.deploy` block) shows `restartPolicyType: ON_FAILURE` and
+  `restartPolicyMaxRetries: 10`. This replaces declaring it in `railway.ts`,
+  as insurance against Railway changing its default.
 - Any doubt: roll back immediately (below), then diagnose.
+
+**Known gap: no CI.** `.github/workflows` is empty. A push to `master`
+deploys, but the test suite (about 1,350 tests) only runs when someone runs
+it locally, so the "full suite green" step above is the only thing between a
+regression and production. The healthcheck catches crashes, not regressions.
+Whether to add CI is a separate decision. (A drift-check job holding a
+Railway token was rejected in CR-019.)
 
 **Rollback**
 - Backend: `deploymentRollback(id: "<previous deployment id>")` via Railway's
