@@ -31,9 +31,14 @@ Status as of 2026-07-08. **tender-izer.com is fully live and verified end-to-end
 
 ## Redeploy runbook
 
-Rewritten 2026-11-23 after a deploy took the backend down for ~17 minutes:
+Rewritten 2026-11-23 after a deploy took the backend down for ~26 minutes:
 `docs/INCIDENT_2026-11-23_BACKEND_DEPLOY.md`. **Every backend deploy rebuilds
 the image**, so "no code risk" doesn't mean "no deploy risk".
+
+**Pushing to `master` deploys the backend** (verified 2026-11-23: both pushes
+that day created Railway deployments). The "auto-deploy is manual-only" note
+above is out of date. Treat a push to `master` as a deploy: do the
+before-deploy steps first.
 
 **Before a backend deploy**
 1. Full test suite green.
@@ -46,16 +51,68 @@ the image**, so "no code risk" doesn't mean "no deploy risk".
 4. Not between 02:00 and 06:00 UTC: the daily scrape runs then.
 
 **Deploy the backend**
-- `railway redeploy --service backend --from-source --yes` (deploys the latest
-  commit of `master` from GitHub). `railway.toml` makes Railway wait for
-  `/api/health-check` to answer 200 before switching traffic; if it never does,
-  the deploy fails and the old deployment keeps serving.
+- Push to `master` (or `railway redeploy --service backend --from-source --yes`
+  to redeploy the current `master` tip).
+- **Healthcheck gate: active since 2026-11-29** (applied from
+  `.railway/railway.ts`, CR-019). Deployment `24ada6d5` logged
+  `Starting Healthcheck / Path: /api/health-check / Retry window: 5m0s` at
+  11:40:52 UTC and `[1/1] Healthcheck succeeded!` at 11:40:59, before
+  traffic switched. A build that crashes at import now fails its deploy and
+  the old deployment keeps serving.
+- **What the gate can't see.** It's a liveness probe: the endpoint answers
+  without touching the database. A build that serves but is the *wrong*
+  build passes it: for example a Railpack build (Python 3.13, no lock file,
+  no `pg_dump`, no `alembic upgrade head`). The post-deploy checks below
+  still matter.
+
+**Railway service settings live in `.railway/railway.ts` (CR-019)**
+- Railway does **not** read that file on deploy. `railway config apply` writes
+  it onto the service. **An apply is itself a deploy** (the plan marks changes
+  `deployEffect: deploy`), so it needs the same go-ahead and checklist.
+- Never change backend settings in the dashboard. Change the file, then plan,
+  then apply.
+- **Before every deploy:** `railway config plan --detailed-exit-code`, which
+  has three outcomes:
+  - **0**: the service matches the file. This is the only pass.
+  - **2**: the service differs from the file. That's drift, so stop and find out why.
+  - **anything else**: the check didn't run (expired token, so run
+    `railway whoami`; network; SDK error). **Not a pass.** Fix it and re-run.
+
+  Assert 0 specifically, never "not 2".
+- **Read the plan body, not the headline.** On 2026-11-24 the headline said
+  `0 to destroy` while the body said `! 1 destructive change(s)` (detaching
+  the 5 GB volume). Any `destructive` line is a stop.
+- Run it from PowerShell with `$env:_` set to the native `railway.exe`. Under
+  Git Bash, the SDK's CLI version check fails.
+- `backend-volume` is declared in the file. Removing the declaration would
+  **delete** the volume (permanent after 48 h; its Railway backups go with it).
+  Removing only its mount would detach it.
+- **Don't declare a setting at Railway's default value.** Railway doesn't
+  store it, so the plan reports drift forever. That's why the restart policy
+  (`ON_FAILURE`, 10 retries, the default) isn't in the file; it's checked
+  after each deploy instead (below).
+- `railway.toml` was deleted on 2026-11-29. Don't re-add it or a
+  `railway.json`: Railway stops reading them on 2026-12-01, and
+  `tests/test_70` fails if one exists.
 
 **After deploying: success is not the Railway status**
 - `/api/health-check` → 200 on the public URL.
 - The routes the change added are in `/openapi.json`.
 - `railway logs --service backend` shows no traceback.
+- The deploy log shows the healthcheck lines (`Starting Healthcheck`,
+  `Healthcheck succeeded!`).
+- The deployment record (`deployment(id){ meta }` via GraphQL, the
+  `serviceManifest.deploy` block) shows `restartPolicyType: ON_FAILURE` and
+  `restartPolicyMaxRetries: 10`. This replaces declaring it in `railway.ts`,
+  as insurance against Railway changing its default.
 - Any doubt: roll back immediately (below), then diagnose.
+
+**Known gap: no CI.** `.github/workflows` is empty. A push to `master`
+deploys, but the test suite (about 1,350 tests) only runs when someone runs
+it locally, so the "full suite green" step above is the only thing between a
+regression and production. The healthcheck catches crashes, not regressions.
+Whether to add CI is a separate decision. (A drift-check job holding a
+Railway token was rejected in CR-019.)
 
 **Rollback**
 - Backend: `deploymentRollback(id: "<previous deployment id>")` via Railway's
@@ -71,13 +128,13 @@ the image**, so "no code risk" doesn't mean "no deploy risk".
   together, build and start the image, deploy, verify as above.
 
 **Frontend**
-- Production is the Vercel project **`tenderizer-web`** (scope
-  `schafermaximilian1994-7909s-projects`), which serves `tender-izer.com`.
-  The `.vercel/` link files in this repo point at an older project named
-  `frontend`: don't rely on them. Deploy with that project selected explicitly
-  (`VERCEL_ORG_ID` / `VERCEL_PROJECT_ID` for `tenderizer-web`, from
-  `npx vercel project inspect tenderizer-web`) and `--prod`. Pushes alone don't
-  redeploy it.
+- Production is the Vercel project **`tenderizer-web`**
+  (`prj_eIf34h28AV6XX6ztSCTXKpvFurCQ`, Root Directory `frontend`), which
+  serves `tender-izer.com`. The repo's `.vercel/repo.json` links the same
+  project ID under its old name `frontend`. Deploy from `the_scout/` with
+  `npx vercel deploy --prod` (2026-11-23 used `VERCEL_ORG_ID=team_oAYjMdCcg8OlYwG2jakeO4fj
+  VERCEL_PROJECT_ID=prj_eIf34h28AV6XX6ztSCTXKpvFurCQ` to be explicit). Pushes
+  don't redeploy it.
 - Deploy the backend first when the frontend calls new endpoints.
 - Data: Postgres lives only on Railway now. No more `pg_dump`/`pg_restore`
   needed unless migrating hosts again.
