@@ -1,0 +1,18 @@
+# Allowlist. Docker sends the whole directory to the daemon as build
+# context, even what the Dockerfile never COPYs, and this folder holds
+# .env, .env.deploy, .env.local, data/, reports/, .git and .venv.
+# Start from nothing and admit exactly what the Dockerfile COPYs.
+# A new COPY line needs a matching line here (the build fails loudly if not).
+*
+!pyproject.toml
+!requirements.lock
+!src/
+!config/
+!alembic.ini
+!alembic/
+
+# Never, even inside the admitted folders.
+**/__pycache__
+**/*.pyc
+**/.env*
+**/*.db
