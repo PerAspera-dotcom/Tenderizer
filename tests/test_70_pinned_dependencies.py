@@ -126,3 +126,13 @@ def test_no_procfile():
     """A Procfile only runs if the builder falls back to Railpack, and it
     started uvicorn without `alembic upgrade head`. Removed in CR-019."""
     assert not (ROOT / "Procfile").exists()
+
+
+def test_files_that_ship_into_the_image_keep_lf_line_endings():
+    """Railway builds from git (LF); Windows checkouts default to CRLF. A
+    shell script checked out with CRLF works locally and fails in the Linux
+    image, so .gitattributes pins LF for scripts and everything the
+    .dockerignore allowlist ships (2026-12-02)."""
+    attrs = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    for pattern in ("*.sh", "Dockerfile", "src/**", "config/**", "alembic/**"):
+        assert re.search(rf"^{re.escape(pattern)}\s+text eol=lf\s*$", attrs, re.M), pattern

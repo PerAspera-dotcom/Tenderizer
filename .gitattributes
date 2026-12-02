@@ -1,1 +1,18 @@
 design/** linguist-vendored
+
+# Line endings. Railway builds the image from git (LF). On Windows,
+# core.autocrlf checks files out with CRLF, so a local image differs from
+# production, and a shell script with CRLF fails on Linux ("bad interpreter",
+# "$'\r': command not found") while working locally.
+# Everything that ships into the image (the .dockerignore allowlist) and
+# anything Linux executes is pinned to LF in every checkout.
+*.sh              text eol=lf
+*.bash            text eol=lf
+Dockerfile        text eol=lf
+.dockerignore     text eol=lf
+src/**            text eol=lf
+config/**         text eol=lf
+alembic/**        text eol=lf
+alembic.ini       text eol=lf
+pyproject.toml    text eol=lf
+requirements.lock text eol=lf
