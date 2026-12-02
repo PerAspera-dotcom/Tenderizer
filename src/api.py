@@ -15,7 +15,7 @@ if str(_HERE) not in sys.path:
 load_dotenv()
 
 # Optional — a no-op unless SENTRY_DSN is set (same "unconfigured = inert, not
-# an error" convention as CLERK_JWKS_URL/OPS_API_TOKEN elsewhere in this file).
+# an error" convention as CLERK_SECRET_KEY elsewhere in this file).
 _sentry_dsn = os.getenv("SENTRY_DSN")
 if _sentry_dsn:
     import sentry_sdk
@@ -236,27 +236,6 @@ def get_current_identity(
     account_name = claims.get("email") or claims["sub"]
     return Identity(tenant_id=tenant_id, account_name=account_name, clerk_user_id=claims["sub"],
                      org_id=_org_id_from_claims(claims))
-
-
-def require_ops_access(
-    creds: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
-) -> None:
-    """Gate for operational endpoints that carry cross-tenant operational
-    data, not a single tenant's business data — currently just
-    GET /api/reports/latest (NOT /api/health, which despite its name is the
-    Phase-1 tenant-facing Portal Health panel — see get_health()). A static
-    service token (OPS_API_TOKEN), not any tenant's Clerk session, since no
-    regular user login should be able to pull the latest run's report.
-
-    401 with no token at all (no credentials presented); 403 if a token was
-    presented but doesn't match (wrong privilege, not "who are you").
-    """
-    if creds is None:
-        raise HTTPException(401, "Missing bearer token")
-    if not auth.verify_ops_token(creds.credentials):
-        raise HTTPException(403, "Forbidden")
-    # auth.AuthNotConfigured (OPS_API_TOKEN unset) deliberately propagates
-    # uncaught -> FastAPI's default 500, same reasoning as get_current_tenant_id().
 
 
 def _last_run(tenant_id: int) -> dict:
@@ -1819,8 +1798,8 @@ def put_settings_config(body: SettingsBody, tenant_id: int = Depends(get_current
 
 @app.get("/api/reports/latest")
 def get_latest_report(tenant_id: int = Depends(get_current_tenant_id)):
-    # Tenant-gated (phase2/3 step 6 follow-up) — was require_ops_access
-    # (a static shared secret), which meant no real tenant's Clerk session
+    # Tenant-gated (phase2/3 step 6 follow-up) — was gated on a static shared
+    # secret (that gate was removed entirely in CR-021), which meant no real tenant's Clerk session
     # could ever call this. Now paired with _report_path's per-tenant file,
     # so this also closes the cross-tenant leak a same-path-for-everyone
     # report would have reopened under a tenant-callable auth check.
