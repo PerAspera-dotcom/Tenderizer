@@ -1,23 +1,19 @@
 """Auth verification for the API (phase2/3 step 6).
 
-Two independent schemes:
-  - verify_token(): Clerk session tokens (RS256-signed JWTs) for regular
-    tenant users. Verifying server-side means checking the signature against
-    Clerk's published public keys (JWKS) rather than calling Clerk's API on
-    every request — PyJWT's PyJWKClient fetches and caches that JWKS, only
-    re-fetching when it sees an unfamiliar key id. CLERK_JWKS_URL is the
-    instance's JWKS endpoint, e.g.
-    https://<your-instance>.clerk.accounts.dev/.well-known/jwks.json (found
-    on the Clerk dashboard, or derivable from the publishable key).
-  - verify_ops_token(): a static shared secret (OPS_API_TOKEN) for
-    operational endpoints that carry cross-tenant operational data, not a
-    single tenant's business data — GET /api/reports/latest is the current
-    example (not /api/health, which despite its name is the Phase-1
-    tenant-facing Portal Health panel, gated on a regular Clerk session like
-    everything else). These are the kind of endpoint an uptime monitor or
-    internal dashboard hits without a human user session at all.
+One scheme: verify_token() checks Clerk session tokens (RS256-signed JWTs)
+for tenant users. Verifying server-side means checking the signature against
+Clerk's published public keys (JWKS) rather than calling Clerk's API on
+every request — PyJWT's PyJWKClient fetches and caches that JWKS, only
+re-fetching when it sees an unfamiliar key id. CLERK_JWKS_URL is the
+instance's JWKS endpoint, e.g.
+https://<your-instance>.clerk.accounts.dev/.well-known/jwks.json (found
+on the Clerk dashboard, or derivable from the publishable key).
+
+There is deliberately no static shared-secret scheme. CR-021 removed the
+unused ops-token gate: it guarded no route, and its secret's lineage had been
+exposed, so the next route to use it would have been guarded by a leaked
+string. tests/test_71_no_static_ops_token.py keeps it from coming back.
 """
-import hmac
 import logging
 import os
 import jwt
@@ -36,7 +32,7 @@ class AuthError(Exception):
 
 
 class AuthNotConfigured(Exception):
-    """Required server-side config (CLERK_JWKS_URL / OPS_API_TOKEN) isn't
+    """Required server-side config (CLERK_JWKS_URL) isn't
     set — the server can't verify anything, so no token could ever succeed.
     Not the caller's fault; maps to 500."""
 
@@ -105,19 +101,3 @@ def list_organization_members(org_id):
         if email:
             members.append({"email": email, "clerk_user_id": user.get("user_id")})
     return members
-
-
-def verify_ops_token(token):
-    """Constant-time comparison against OPS_API_TOKEN.
-
-    Returns True/False rather than raising AuthError on a mismatch — unlike
-    a Clerk token, an ops token isn't "invalid" in a way worth explaining
-    (no signature/expiry/claims to diagnose), and the caller (api.py) treats
-    a mismatch as 403, not 401: a request with *some* token, just the wrong
-    one, is a privilege failure, not a missing-credentials one. Raises
-    AuthNotConfigured if OPS_API_TOKEN isn't set.
-    """
-    expected = os.getenv("OPS_API_TOKEN")
-    if not expected:
-        raise AuthNotConfigured("OPS_API_TOKEN is not set")
-    return hmac.compare_digest(token, expected)
